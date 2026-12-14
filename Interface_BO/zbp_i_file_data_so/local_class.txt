@@ -1,0 +1,846 @@
+CLASS lhc_solog DEFINITION INHERITING FROM cl_abap_behavior_handler.
+
+  PRIVATE SECTION.
+
+    METHODS get_instance_features FOR INSTANCE FEATURES
+      IMPORTING keys REQUEST requested_features FOR SOLog RESULT result.
+
+ENDCLASS.
+
+CLASS lhc_solog IMPLEMENTATION.
+
+  METHOD get_instance_features.
+
+    READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+       ENTITY SOLog BY \_User
+       FIELDS ( file_status )
+       WITH CORRESPONDING #( keys )
+       RESULT DATA(lt_header).
+*
+    LOOP AT keys INTO DATA(ls_key).
+
+      READ TABLE lt_header INTO DATA(ls_header)
+        INDEX sy-tabix.
+
+      APPEND VALUE #(
+        %tky    = ls_key-%tky
+
+        %update = COND #(
+        WHEN             ls_header-file_status = 'Posted'
+        THEN if_abap_behv=>fc-o-disabled
+        ELSE if_abap_behv=>fc-o-enabled )
+
+        %delete = COND #(
+                    WHEN ls_header-file_status = 'Posted'
+                    THEN if_abap_behv=>fc-o-disabled
+                    ELSE if_abap_behv=>fc-o-enabled )
+
+      ) TO result.
+    ENDLOOP.
+
+
+  ENDMETHOD.
+ENDCLASS.
+
+CLASS lhc_userso DEFINITION INHERITING FROM cl_abap_behavior_handler.
+
+  PRIVATE SECTION.
+
+    METHODS get_instance_features FOR INSTANCE FEATURES
+      IMPORTING keys REQUEST requested_features FOR UserSo RESULT result.
+
+ENDCLASS.
+
+CLASS lhc_userso IMPLEMENTATION.
+
+  METHOD get_instance_features.
+
+    READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+       ENTITY UserSo BY \_User
+       FIELDS ( file_status )
+       WITH CORRESPONDING #( keys )
+       RESULT DATA(lt_header).
+
+    LOOP AT keys INTO DATA(ls_key).
+
+      READ TABLE lt_header INTO DATA(ls_header)
+        INDEX sy-tabix.
+
+      APPEND VALUE #(
+        %tky    = ls_key-%tky
+
+        %update = COND #(
+        WHEN             ls_header-file_status = 'Posted'
+        THEN if_abap_behv=>fc-o-disabled
+        ELSE if_abap_behv=>fc-o-enabled )
+
+        %delete = COND #(
+                    WHEN ls_header-file_status = 'Posted'
+                    THEN if_abap_behv=>fc-o-disabled
+                    ELSE if_abap_behv=>fc-o-enabled )
+
+      ) TO result.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+ENDCLASS.
+
+CLASS lhc_User DEFINITION INHERITING FROM cl_abap_behavior_handler.
+  PRIVATE SECTION.
+    METHODS get_instance_features FOR INSTANCE FEATURES
+      IMPORTING keys REQUEST requested_features FOR User RESULT result.
+
+    METHODS get_global_authorizations FOR GLOBAL AUTHORIZATION
+      IMPORTING REQUEST requested_authorizations FOR User RESULT result.
+
+    METHODS DownloadExcel FOR MODIFY
+      IMPORTING keys FOR ACTION User~DownloadExcel RESULT result.
+
+    METHODS uploadExcelData FOR MODIFY
+      IMPORTING keys FOR ACTION User~uploadExcelData RESULT result.
+
+    METHODS FillFileStatus FOR DETERMINE ON MODIFY
+      IMPORTING keys FOR User~FillFileStatus.
+
+    METHODS FillSelectedStatus FOR DETERMINE ON MODIFY
+      IMPORTING keys FOR User~FillSelectedStatus.
+    METHODS PostSO FOR MODIFY
+      IMPORTING keys FOR ACTION User~PostSO RESULT result.
+    " User defined method
+    METHODS read_excel IMPORTING im_get_template TYPE abap_boolean
+                                 im_get_header   TYPE abap_boolean OPTIONAL
+                       EXPORTING et_excel_data   TYPE ANY TABLE
+                       CHANGING  ch_attachment   TYPE zsdt_file_table-attachment .
+
+ENDCLASS.
+
+CLASS lhc_User IMPLEMENTATION.
+  METHOD get_instance_features.
+
+    READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User
+      FIELDS ( uuid vbeln file_status template_status )
+      WITH CORRESPONDING #( keys )
+      RESULT DATA(lt_users)
+      FAILED failed.
+
+    result = VALUE #(
+
+                      FOR user IN lt_users
+
+                      LET
+
+* Upload Button
+                      lv_upload   = COND #(
+                                            WHEN user-vbeln IS INITIAL
+                                            AND user-file_status        = 'File Selected'
+                                            THEN if_abap_behv=>fc-o-enabled
+                                            ELSE if_abap_behv=>fc-o-disabled )
+
+* Download Template Button
+                      lv_download = COND #(
+                                            WHEN user-vbeln IS INITIAL
+                                            AND user-template_status    = 'Absent'
+                                            THEN if_abap_behv=>fc-o-enabled
+                                            ELSE if_abap_behv=>fc-o-disabled )
+
+* Post Sales Order Button
+                      lv_post     = COND #(
+                                            WHEN user-vbeln IS NOT INITIAL
+                                            OR  user-file_status        = 'Posted'
+                                            THEN if_abap_behv=>fc-o-disabled
+                                            ELSE if_abap_behv=>fc-o-enabled )
+
+* Edit Button
+                      lv_update   = COND #(
+                                            WHEN user-vbeln IS NOT INITIAL
+                                            OR  user-file_status        = 'Posted'
+                                            THEN if_abap_behv=>fc-o-disabled
+                                            ELSE if_abap_behv=>fc-o-enabled )
+
+* Delete Button
+                      lv_delete   = COND #(
+                                            WHEN user-vbeln IS NOT INITIAL
+                                            OR  user-file_status        = 'Posted'
+                                            THEN if_abap_behv=>fc-o-disabled
+                                            ELSE if_abap_behv=>fc-o-enabled )
+
+                      IN
+
+      (
+
+                                                %tky                    = user-%tky
+
+* Standard Operations
+                                                %update                 = lv_update
+                                                %delete                 = lv_delete
+
+* Disable Navigation to Item (optional)
+                                                %assoc-_UserSo          = if_abap_behv=>fc-o-disabled
+                                                %assoc-_SOLog          = if_abap_behv=>fc-o-disabled
+
+* Custom Actions
+                                                %action-uploadExcelData = lv_upload
+                                                %action-DownloadExcel   = lv_download
+                                                %action-PostSO          = lv_post
+
+      )
+
+    ).
+
+  ENDMETHOD.
+  METHOD get_global_authorizations.
+  ENDMETHOD.
+
+  METHOD DownloadExcel.
+    DATA: lv_file_content        TYPE zsdt_file_table-attachment .
+
+    me->read_excel(
+      EXPORTING
+        im_get_template = 'X'
+      CHANGING
+        ch_attachment   = lv_file_content
+    ).
+
+*    "Read Updated Entry
+    READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+    ENTITY  User
+    ALL FIELDS WITH
+    CORRESPONDING #( Keys )
+    RESULT DATA(lt_User).
+*    "Update File Status
+    LOOP AT lt_User INTO DATA(ls_user).
+      MODIFY ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User
+      UPDATE FIELDS ( Attachment Filename Mimetype File_Status Template_Status )
+      WITH VALUE #( (
+                    %tky                     = ls_user-%tky
+                    %data-Attachment         = lv_file_content
+                    %data-Filename           = 'template.xlsx'
+                    %data-Mimetype           = 'application/vnd.ms-excel'
+                    %data-File_Status        = 'File not Selected'
+                    %data-Template_Status    = 'Present'
+                    %control-File_Status     = if_abap_behv=>mk-on
+                    %control-Template_Status = if_abap_behv=>mk-on
+                    %control-Attachment      = if_abap_behv=>mk-on
+                    %control-Filename        = if_abap_behv=>mk-on
+                    %control-Mimetype        = if_abap_behv=>mk-on
+                    ) )
+          MAPPED DATA(ls_mapped_status)
+    REPORTED DATA(ls_reported_status)
+    FAILED DATA(ls_failed_status).
+    ENDLOOP.
+
+    "Send Status back to front end
+    result = VALUE #( FOR ls_upd_user IN lt_User
+                      ( %tky   = ls_upd_user-%tky
+                        %param = ls_upd_user
+
+                      ) ).
+    IF ls_failed_status IS INITIAL.
+      reported = VALUE #( BASE reported user = VALUE #( ( %tky = keys[ 1 ]-%tky
+                                                          %msg = new_message_with_text( severity =
+                                                        if_abap_behv_message=>severity-success
+                                                                                        text     = 'Template Available.' )
+
+                          ) ) ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD uploadExcelData.
+    DATA: lo_table_descr        TYPE REF TO cl_abap_tabledescr,
+          lo_struct_descr       TYPE REF TO cl_abap_structdescr,
+          lt_excel_user         TYPE STANDARD TABLE OF zbp_i_file_data_so=>ty_exl_file,
+          lt_excel_user_new     TYPE STANDARD TABLE OF zbp_i_file_data_so=>ty_exl_file,
+          lt_excel_userdev_old  TYPE STANDARD TABLE OF zbp_i_file_data_so=>ty_exl_file,
+          lt_excel_userdev      TYPE STANDARD TABLE OF zbp_i_file_data_so=>ty_exl_file,
+          lt_excel_temp         TYPE STANDARD TABLE OF zbp_i_file_data_so=>ty_exl_file,
+          lt_excel_upload       TYPE STANDARD TABLE OF zbp_i_file_data_so=>ty_main,
+          ls_excel_upload       LIKE LINE OF lt_excel_upload,
+          lt_data_user_dev      TYPE TABLE FOR CREATE zi_file_data_so\_UserSo,
+          ls_data               LIKE LINE OF lt_data_user_dev,
+          lt_data_user          TYPE TABLE FOR CREATE zi_file_data_so,
+          lt_user_key           TYPE TABLE FOR READ IMPORT zi_file_data_so,
+          lv_tabix              TYPE sy-tabix,
+          lv_index              TYPE sy-index,
+          lv_userdev_new_record TYPE int1.
+
+
+    DATA(lv_user) = cl_abap_context_info=>get_user_technical_name( ).
+
+    "Reading the Attachment
+    READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+    ENTITY User
+    ALL FIELDS WITH CORRESPONDING #( keys )
+    RESULT DATA(lt_file_entity).
+
+    "Assigning the Attachment
+    DATA(lv_attachment) = lt_file_entity[ 1 ]-attachment.
+    DATA(lv_uuid) = lt_file_entity[ 1 ]-uuid.
+    CHECK lv_attachment IS NOT INITIAL.
+
+    "Get excel data into internal table
+    me->read_excel(
+      EXPORTING
+        im_get_template = ''
+        im_get_header = 'X'
+      IMPORTING
+        et_excel_data   = lt_excel_temp
+      CHANGING
+        ch_attachment   = lv_attachment
+    ).
+
+    "Validating  if the template is valid one or not
+
+*    " Get number of columns in upload file for validation
+    TRY.
+        lo_table_descr ?= cl_abap_tabledescr=>describe_by_data( p_data = lt_excel_temp ).
+        lo_struct_descr ?= lo_table_descr->get_table_line_type( ).
+        DATA(lv_no_of_cols) = lines( lo_struct_descr->components ).
+      CATCH cx_sy_move_cast_error.
+        "Implement error handling
+    ENDTRY.
+    "Validate Header record
+    DATA(ls_excel) = VALUE #( lt_excel_temp[ 1 ] OPTIONAL ).
+
+    IF ls_excel IS NOT INITIAL.
+      DO lv_no_of_cols TIMES.
+        lv_index = sy-index.
+        ASSIGN COMPONENT lv_index OF STRUCTURE ls_excel TO FIELD-SYMBOL(<lfs_col_header>).
+        CHECK <lfs_col_header> IS ASSIGNED.
+        DATA(lv_value) =  to_upper(  <lfs_col_header> ) .
+        DATA(lv_has_error) = abap_false.
+        CASE lv_index.
+          WHEN 1.
+            lv_has_error = COND #( WHEN lv_value <> 'DOCUMENT TYPE' THEN abap_true ELSE lv_has_error ).
+          WHEN 2.
+            lv_has_error = COND #( WHEN lv_value <> 'CUSTOMER' THEN abap_true ELSE lv_has_error ).
+          WHEN 3.
+            lv_has_error = COND #( WHEN lv_value <> 'SALES ORGANISATION' THEN abap_true ELSE lv_has_error ).
+          WHEN 4.
+            lv_has_error = COND #( WHEN lv_value <> 'DISTRIBUTION CHANNEL' THEN abap_true ELSE lv_has_error ).
+          WHEN 5.
+            lv_has_error = COND #( WHEN lv_value <> 'DIVISION' THEN abap_true ELSE lv_has_error ).
+          WHEN 6.
+            lv_has_error = COND #( WHEN lv_value <> 'MATERIAL NUMBER' THEN abap_true ELSE lv_has_error ).
+          WHEN 7.
+            lv_has_error = COND #( WHEN lv_value <> 'PLANT' THEN abap_true ELSE lv_has_error ).
+          WHEN 8.
+            lv_has_error = COND #( WHEN lv_value <> 'STORAGE LOCATION' THEN abap_true ELSE lv_has_error ).
+          WHEN 9.
+            lv_has_error = COND #( WHEN lv_value <> 'QUANTITY' THEN abap_true ELSE lv_has_error ).
+          WHEN 10.
+            lv_has_error = COND #( WHEN lv_value <> 'UNIT OF MEASURE' THEN abap_true ELSE lv_has_error ).
+        ENDCASE.
+
+        IF lv_has_error = abap_true.
+          APPEND VALUE #( %tky = lt_file_entity[ 1 ]-%tky ) TO failed-user.
+          APPEND VALUE #(
+            %tky = lt_file_entity[ 1 ]-%tky
+            %msg = new_message_with_text(
+            severity = if_abap_behv_message=>severity-error
+            text     = 'Incorrect Excel Template.' )
+          ) TO reported-user.
+          UNASSIGN <lfs_col_header>.
+          EXIT.
+        ENDIF.
+        UNASSIGN <lfs_col_header>.
+      ENDDO.
+    ENDIF.
+    CHECK lv_has_error = abap_false.
+
+    DELETE lt_excel_temp INDEX 1.
+    LOOP AT lt_excel_temp ASSIGNING FIELD-SYMBOL(<lfs_file_temp>).
+      MOVE-CORRESPONDING <lfs_file_temp> TO ls_excel_upload.
+      ls_excel_upload-serial_no = sy-tabix.
+      APPEND ls_excel_upload TO lt_excel_upload.
+      CLEAR:ls_excel_upload.
+    ENDLOOP.
+
+    IF lt_excel_upload IS INITIAL.
+      reported = VALUE #( BASE reported user = VALUE #( ( %tky = keys[ 1 ]-%tky
+                                                          %msg = new_message_with_text( severity =
+                                                        if_abap_behv_message=>severity-error
+                                                                                        text     = 'No Entry in Excel.' )
+                          ) ) ).
+    ELSE.
+
+      lt_data_user_dev = VALUE #(
+           ( %cid_ref = keys[ 1 ]-%cid_ref
+             uuid     = keys[ 1 ]-uuid
+             %target  = VALUE #(
+                              FOR lwa_excel IN lt_excel_upload (
+                              %cid     = keys[ 1 ]-%cid_ref
+                              %data    = VALUE #(
+                                                  uuid     = keys[ 1 ]-uuid
+                                                  auart    = lwa_excel-auart
+                                                  kunnr    = lwa_excel-kunnr
+                                                  vkorg    = lwa_excel-vkorg
+                                                  vtweg    = lwa_excel-vtweg
+                                                  spart    = lwa_excel-spart
+                                                  matnr    = lwa_excel-matnr
+                                                  werks    = lwa_excel-werks
+                                                  lgort    = lwa_excel-lgort
+                                                  kwmeng   = lwa_excel-kwmeng
+                                                  vrkme    = lwa_excel-vrkme
+                                                  serialno = lwa_excel-serial_no
+
+                                               )
+                              %control = VALUE #(
+                                                  uuid     = if_abap_behv=>mk-on
+                                                  auart    = if_abap_behv=>mk-on
+                                                  kunnr    = if_abap_behv=>mk-on
+                                                  vkorg    = if_abap_behv=>mk-on
+                                                  vtweg    = if_abap_behv=>mk-on
+                                                  spart    = if_abap_behv=>mk-on
+                                                  matnr    = if_abap_behv=>mk-on
+                                                  werks    = if_abap_behv=>mk-on
+                                                  lgort    = if_abap_behv=>mk-on
+                                                  kwmeng   = if_abap_behv=>mk-on
+                                                  vrkme    = if_abap_behv=>mk-on
+                                                  serialno = if_abap_behv=>mk-on
+
+
+                                                  )
+                              ) ) ) ).
+      "Delete Existing entry for user if any
+      READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User BY \_UserSo
+      ALL FIELDS WITH CORRESPONDING #( keys )
+      RESULT DATA(lt_existing_UserDev).
+
+      IF lt_existing_UserDev IS NOT INITIAL.
+        MODIFY ENTITIES OF zi_file_data_so IN LOCAL MODE
+        ENTITY UserSo DELETE FROM VALUE #(
+          FOR lwa_data IN lt_existing_UserDev (
+          %key = lwa_data-%key
+          )
+        )
+        MAPPED DATA(lt_del_mapped)
+        REPORTED DATA(lt_del_reported)
+        FAILED DATA(lt_del_failed).
+      ENDIF.
+*      "Add New Entry for UserDev(association)
+      MODIFY ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User CREATE BY \_UserSo
+      AUTO FILL CID
+       WITH lt_data_user_dev
+        MAPPED DATA(lt_userdev_mapped)
+        REPORTED DATA(lt_userdev_reported)
+        FAILED DATA(lt_userdev_failed).
+*    "Modify Status
+      MODIFY ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User
+      UPDATE FROM VALUE #( (
+                           %tky                 = lt_file_entity[ 1 ]-%tky
+                           File_Status          = 'Excel Uploaded'
+                           %control-File_Status = if_abap_behv=>mk-on ) )
+      MAPPED DATA(lt_upd_mapped)
+      FAILED DATA(lt_upd_failed)
+      REPORTED DATA(lt_upd_reported).
+
+      IF lt_userdev_failed IS INITIAL.
+
+*        reported-user = VALUE #( ( %tky = keys[ 1 ]-%tky
+*                                   %msg = new_message_with_text( severity = if_abap_behv_message=>severity-success
+*                                                                 text     = 'Excel Uploaded Successfully.' )
+*                           ) ).
+
+        reported-%other = VALUE #( ( new_message_with_text( severity = if_abap_behv_message=>severity-success
+                                                            text     = 'Excel Uploaded Successfully.' )
+                                 ) ).
+
+      ENDIF.
+      "Read Updated Entry
+      READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User ALL FIELDS WITH CORRESPONDING  #( keys )
+      RESULT DATA(lt_updated_User).
+
+      READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User BY \_UserSo
+      ALL FIELDS
+      WITH CORRESPONDING #( keys )
+      RESULT DATA(lt_userso_refresh).
+
+      IF lt_userso_refresh IS NOT INITIAL.
+
+        mapped-userso = VALUE #(
+            FOR ls_userso IN lt_userso_refresh (
+            %tky      = ls_userso-%tky
+            %is_draft = ls_userso-%is_draft
+            uuid      = ls_userso-uuid
+            serialno  = ls_userso-serialno
+            )
+        ).
+
+      ENDIF.
+
+*      IF lt_userdev_mapped-userso IS NOT INITIAL.
+*
+*        mapped-userso = VALUE #(
+*            FOR ls_map IN lt_userdev_mapped-userso (
+*            %cid      = ls_map-%cid
+*            %pky      = ls_map-%pky
+*            %tky      = ls_map-%tky
+*            %is_draft = ls_map-%is_draft
+*            uuid      = ls_map-uuid
+*            serialno  = ls_map-serialno
+*            )
+*        ).
+*
+*      ENDIF.
+*      IF lt_userdev_mapped IS NOT INITIAL.
+*        mapped-userso = VALUE #( FOR ls_wa_upd IN lt_userdev_mapped-userso (
+*                                 %cid      = ls_wa_upd-%cid
+*                                 %is_draft = ls_wa_upd-%is_draft
+*                                 serialno  = ls_wa_upd-serialno
+*                                 uuid      = ls_wa_upd-uuid ) ).
+*      ENDIF.
+      "Send Status back to front end
+      result = VALUE #(
+        FOR lwa_upd_head IN lt_updated_User (
+        %tky   = lwa_upd_head-%tky
+        %param = lwa_upd_head
+
+        )
+      ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD FillFileStatus.
+    "Read the data to be modified
+    READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+    ENTITY User FIELDS ( uuid File_Status )
+    WITH CORRESPONDING #( keys )
+    RESULT DATA(lt_user).
+
+    "Update File Status
+    LOOP AT lt_user INTO DATA(ls_user).
+      MODIFY ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User
+      UPDATE FIELDS ( File_Status Template_Status )
+      WITH VALUE #( (
+                    %tky                     = ls_user-%tky
+                    %data-File_Status        = 'File not Selected'
+                    %data-Template_Status    = 'Absent'
+                    %control-File_Status     = if_abap_behv=>mk-on
+                    %control-Template_Status = if_abap_behv=>mk-on
+                    ) ).
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD FillSelectedStatus.
+    "Read user Entities and change file status
+    READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+    ENTITY User ALL FIELDS WITH CORRESPONDING #( keys )
+    RESULT DATA(lt_User).
+
+    "Update File Status
+    LOOP AT lt_User INTO DATA(ls_user).
+      MODIFY ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User
+      UPDATE FIELDS ( File_Status  )
+      WITH VALUE #( (
+                    %tky                 = ls_user-%tky
+                    %data-File_Status    = COND #(
+                    WHEN ls_user-Attachment IS INITIAL
+                    THEN 'File not Selected'
+                    ELSE 'File Selected' )
+                    %control-File_Status = if_abap_behv=>mk-on
+          ) ).
+    ENDLOOP.
+*
+    READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+    ENTITY User ALL FIELDS WITH CORRESPONDING #( keys )
+    RESULT DATA(lt_User_updated).
+    "Update template Status
+    LOOP AT lt_User_updated INTO DATA(ls_user_updated).
+      MODIFY ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User
+      UPDATE FIELDS ( Template_Status  )
+      WITH VALUE #( (
+                    %tky                     = ls_user-%tky
+                    %data-Template_Status    = COND #(
+                    WHEN ls_user-Attachment IS NOT INITIAL
+                    THEN COND #( WHEN ls_user-File_Status = 'File Selected' THEN ' ' )
+                  ELSE 'Absent'
+                  )
+                    %control-Template_Status = if_abap_behv=>mk-on
+          ) ).
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD read_excel.
+    DATA: lt_excel        TYPE STANDARD TABLE OF zbp_i_file_data_so=>ty_exl_file,
+          lo_worksheet_ra TYPE REF TO if_xco_xlsx_ra_worksheet, " for reading attachment with some content
+          lo_worksheet_wa TYPE REF TO if_xco_xlsx_wa_worksheet " for reading blank attachment
+          .
+    "when im_get_template is 'X' then we want to download excel template else get excel data
+    "when im_get_header is 'X then we want to get the data in internal table with header row
+
+    DATA(lv_row) = COND #( WHEN im_get_template = 'X' THEN 1 ELSE 2 ).
+
+    IF lv_row = 1.
+      lt_excel = VALUE #( (
+                          auart  = 'Document Type'
+                          kunnr  = 'Customer'
+                          vkorg  = 'Sales Organisation'
+                          vtweg  = 'Distribution Channel'
+                          spart  = 'Division'
+                          matnr  = 'Material Number'
+                          werks  = 'Plant'
+                          lgort  = 'Storage Location'
+                          kwmeng = 'Quantity'
+                          vrkme  = 'Unit Of measure'
+                          ) ).
+    ENDIF.
+
+*    "Move Excel Data to Internal Table
+    IF lv_row = 2.
+      DATA(lo_xlsx)      = xco_cp_xlsx=>document->for_file_content( iv_file_content = ch_attachment
+                                                                   )->read_access( ).
+      lo_worksheet_ra = lo_xlsx->get_workbook( )->worksheet->at_position( 1 ).
+    ELSE.
+      "get excel template
+      DATA(lo_write_access) = xco_cp_xlsx=>document->empty( )->write_access( ).
+      lo_worksheet_wa = lo_write_access->get_workbook(
+                                                  )->worksheet->at_position( lv_row ).
+    ENDIF.
+
+
+    DATA(lo_selection_pattern) = xco_cp_xlsx_selection=>pattern_builder->simple_from_to(
+                                 )->from_row( xco_cp_xlsx=>coordinate->for_numeric_value(
+                                              COND #( WHEN im_get_header = 'X' THEN 1 ELSE lv_row ) )
+                                 )->get_pattern(  ).
+    IF lv_row = 2.
+      DATA(lo_execute) = lo_worksheet_ra->select( lo_selection_pattern
+                                                )->row_stream(
+                                                )->operation->write_to( REF #( lt_excel )
+                                                ).
+
+      lo_execute->set_value_transformation( xco_cp_xlsx_read_access=>value_transformation->string_value
+                                            )->if_xco_xlsx_ra_operation~execute( ).
+      et_excel_data = lt_excel.
+    ELSE.
+      lo_worksheet_wa->select( lo_selection_pattern
+      )->row_stream(
+      )->operation->write_from( REF #( lt_excel )
+      )->execute( ).
+
+      ch_attachment = lo_write_access->get_file_content( ).
+    ENDIF.
+  ENDMETHOD.
+  METHOD PostSO.
+    "Posting Sales Order in SAP By Using BAPI ---> Parallel Processing
+    DATA:
+      lt_items    TYPE TABLE FOR READ RESULT zi_file_data_so\\User\_UserSo,
+      lt_parallel TYPE zrap_parallel_process_so=>tt_item,
+      lv_vbeln    TYPE vbeln_va.
+
+*--------------------------------------------------------------------
+* Read uploaded item records
+*--------------------------------------------------------------------
+    READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User BY \_UserSo
+      ALL FIELDS
+      WITH CORRESPONDING #( keys )
+      RESULT lt_items.
+
+    IF lt_items IS INITIAL.
+
+      APPEND VALUE #(
+        %tky = keys[ 1 ]-%tky
+        %msg = new_message_with_text(
+        severity = if_abap_behv_message=>severity-error
+        text     = 'No uploaded records found.' )
+      ) TO reported-user.
+
+*    RETURN.
+
+    ENDIF.
+*--------------------------------------------------------------------
+* Convert to Parallel Class Type
+*--------------------------------------------------------------------
+    lt_parallel = VALUE #( FOR ls_item IN lt_items (
+
+                           auart  = ls_item-auart
+                           kunnr  = ls_item-kunnr
+                           vkorg  = ls_item-vkorg
+                           vtweg  = ls_item-vtweg
+                           spart  = ls_item-spart
+                           matnr  = ls_item-matnr
+                           werks  = ls_item-werks
+                           lgort  = ls_item-lgort
+                           kwmeng = ls_item-kwmeng
+                           vrkme  = ls_item-vrkme
+
+                           ) ).
+
+*--------------------------------------------------------------------
+* Create Parallel Object
+*--------------------------------------------------------------------
+    DATA(lo_task) =
+        NEW zrap_parallel_process_so(
+              it_items = lt_parallel ).
+
+*--------------------------------------------------------------------
+* Execute Parallel Task
+*--------------------------------------------------------------------
+    DATA lt_in_tab  TYPE cl_abap_parallel=>t_in_inst_tab.
+    DATA lt_out_tab TYPE cl_abap_parallel=>t_out_inst_tab.
+
+    APPEND lo_task TO lt_in_tab.
+
+    DATA(lo_parallel) = NEW cl_abap_parallel( ).
+    TRY.
+        lo_parallel->run_inst(
+          EXPORTING
+            p_in_tab  = lt_in_tab
+          IMPORTING
+            p_out_tab = lt_out_tab ).
+      CATCH cx_root INTO DATA(lx_parallel).
+        APPEND VALUE #(
+          %tky = keys[ 1 ]-%tky
+          %msg = new_message_with_text(
+          severity = if_abap_behv_message=>severity-error
+          text     = lx_parallel->get_text( ) )
+        ) TO reported-user.
+
+    ENDTRY.
+*--------------------------------------------------------------------
+* Get Sales Order Number
+*--------------------------------------------------------------------
+    DATA: lt_msgs TYPE zrap_parallel_process_so=>tt_msg.
+    LOOP AT lt_out_tab ASSIGNING FIELD-SYMBOL(<ls_out>).
+
+      DATA(lo_result) = CAST zrap_parallel_process_so( <ls_out>-inst ).
+      IF lo_result IS BOUND.
+        lo_result->get_result(
+        IMPORTING
+        et_msgs  = lt_msgs
+        ev_vbeln = lv_vbeln ).
+      ENDIF.
+    ENDLOOP.
+*--------------------------------------------------------------------
+* Update Log Table
+*--------------------------------------------------------------------
+    IF lt_msgs IS NOT INITIAL.
+      DATA lt_log_create TYPE TABLE FOR CREATE zi_file_data_so\_SOLog.
+      lt_log_create = VALUE #(
+      (
+      %cid_ref = keys[ 1 ]-%cid_ref
+      uuid     = keys[ 1 ]-%key-uuid
+
+      %target  = VALUE #(
+                         FOR ls_msg IN lt_msgs
+                         (
+*                         %cid     = |LOG{ sy-tabix }|
+
+                         %data    = VALUE #(
+                                          uuid  = keys[ 1 ]-%key-uuid
+*                Itemuuid  = cl_system_uuid=>create_uuid_x16_static( )
+                                          Type  = ls_msg-type
+                                          Msg   = ls_msg-msg
+                                          Msgcr = COND #(
+                                                          WHEN ls_msg-type = 'S' THEN 3
+                                                          WHEN ls_msg-type = 'W' THEN 2
+                                                          WHEN ls_msg-type = 'E' THEN 1
+                                                          ELSE 0 ) )
+                         %control = VALUE #(
+                                          uuid  = if_abap_behv=>mk-on
+*                Itemuuid  = if_abap_behv=>mk-on
+                                          Type  = if_abap_behv=>mk-on
+                                          Msg   = if_abap_behv=>mk-on
+                                          Msgcr = if_abap_behv=>mk-on
+                          )
+      )
+      )
+      )
+      ).
+
+*      "Add New Entry for UserDev(association)
+      MODIFY ENTITIES OF zi_file_data_so IN LOCAL MODE
+      ENTITY User CREATE BY \_SOLog
+      AUTO FILL CID
+       WITH lt_log_create
+        MAPPED DATA(lt_userdev_mapped)
+        REPORTED DATA(lt_userdev_reported)
+        FAILED DATA(lt_userdev_failed).
+    ENDIF.
+*--------------------------------------------------------------------
+* Update Header
+*--------------------------------------------------------------------
+    IF lv_vbeln IS NOT INITIAL.
+
+      MODIFY ENTITIES OF zi_file_data_so IN LOCAL MODE
+        ENTITY User
+        UPDATE FIELDS ( vbeln showpdf linktopdf file_status )
+        WITH VALUE #(
+        (
+        %tky                 = keys[ 1 ]-%tky
+
+        vbeln                = lv_vbeln
+        file_status          = 'Posted'
+        showpdf              = 'Preview Sales Order'
+        linktopdf = |/sap/opu/odata/sap/ZRAP_SM_SER_SRV/SM_DISPLAYSet('{ lv_vbeln alpha = in }')/$value|
+
+        %control-vbeln       = if_abap_behv=>mk-on
+        %control-file_status = if_abap_behv=>mk-on
+        %control-showpdf = if_abap_behv=>mk-on
+        %control-linktopdf = if_abap_behv=>mk-on
+        ) ).
+
+      APPEND VALUE #(
+        %tky = keys[ 1 ]-%tky
+        %msg = new_message_with_text(
+        severity = if_abap_behv_message=>severity-success
+        text     = |Sales Order { lv_vbeln } created successfully.| )
+      ) TO reported-user.
+
+    ELSE.
+
+      APPEND VALUE #(
+        %tky = keys[ 1 ]-%tky
+        %msg = new_message_with_text(
+        severity = if_abap_behv_message=>severity-error
+        text     = 'Sales Order creation failed.' )
+      ) TO reported-user.
+
+    ENDIF.
+    "Read Updated Entry
+    READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+    ENTITY User ALL FIELDS WITH CORRESPONDING  #( keys )
+    RESULT DATA(lt_updated_User).
+
+    READ ENTITIES OF zi_file_data_so IN LOCAL MODE
+    ENTITY User BY \_UserSo
+    ALL FIELDS
+    WITH CORRESPONDING #( keys )
+    RESULT DATA(lt_userso_refresh).
+
+    IF lt_userso_refresh IS NOT INITIAL.
+
+      mapped-userso = VALUE #(
+          FOR ls_userso IN lt_userso_refresh (
+          %tky      = ls_userso-%tky
+          %is_draft = ls_userso-%is_draft
+          uuid      = ls_userso-uuid
+          serialno  = ls_userso-serialno
+          )
+      ).
+
+    ENDIF.
+    "Send Status back to front end
+    result = VALUE #(
+      FOR lwa_upd_head IN lt_updated_User (
+      %tky   = lwa_upd_head-%tky
+      %param = lwa_upd_head
+
+      )
+    ).
+  ENDMETHOD.
+
+ENDCLASS.
